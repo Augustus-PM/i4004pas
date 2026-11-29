@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background">#121416</color>
+    <color name="display_text">#F2F4F5</color>
+    <color name="status_text">#8A9399</color>
+    <color name="key_text">#F2F4F5</color>
+    <color name="key_digit">#2A2E32</color>
+    <color name="key_function">#454C52</color>
+    <color name="key_operator">#B7791F</color>
+    <color name="key_equals">#2F855A</color>
+    <color name="key_ripple">#40FFFFFF</color>
+    <color name="icon_background">#1F4E5F</color>
+</resources>

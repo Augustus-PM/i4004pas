@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">i4004 Hesap Makinesi</string>
+    <string name="error">Hata</string>
+    <string name="status_idle">Intel 4004 · 740 kHz · Pascal çekirdek</string>
+    <string name="status_cycles">4004: %1$,d çevrim · 740 kHz\'de %2$.1f ms</string>
+    <string name="status_no_response">4004 yazılımı yanıt vermedi</string>
+    <string name="key_clear">Sil</string>
+    <string name="key_negate">İşaret değiştir</string>
+    <string name="key_backspace">Geri al</string>
+    <string name="key_divide">Böl</string>
+    <string name="key_multiply">Çarp</string>
+    <string name="key_subtract">Çıkar</string>
+    <string name="key_add">Topla</string>
+    <string name="key_dot">Ondalık nokta</string>
+    <string name="key_equals">Eşittir</string>
+</resources>

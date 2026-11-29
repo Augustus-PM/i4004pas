@@ -1,0 +1,151 @@
+import javax.inject.Inject
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import org.gradle.internal.os.OperatingSystem
+
+plugins {
+    id 'com.android.application'
+}
+
+// Pascal çekirdeği (../pascal) Free Pascal ile her ABI için libhesapjni.so olarak derlenir.
+// FPC yalnızca derleme yapar; çevirme ve bağlama NDK'nın clang ve lld araçlarıyla yapılır.
+def pascalAbis = [
+    'arm64-v8a': [cpu: 'aarch64', triple: 'aarch64-linux-android'],
+    'x86_64'   : [cpu: 'x86_64', triple: 'x86_64-linux-android'],
+]
+def pascalSources = ['hesapjni.pas', 'hesapmak.pas', 'i4004.pas']
+def minApi = 26
+
+def repoDir = rootDir.parentFile
+def pascalWork = layout.buildDirectory.dir('pascal')
+def pascalLibs = layout.buildDirectory.dir('pascalLibs')
+
+android {
+    namespace 'com.i4004pas.hesap'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'com.i4004pas.hesap'
+        minSdk minApi
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets.main.jniLibs.srcDir(pascalLibs)
+}
+
+interface ExecSupport {
+    @Inject
+    ExecOperations getOps()
+}
+
+// -Pfpc=..., FPC ortam değişkeni, Windows'ta C:\FPC\<sürüm>\bin\<hedef>\fpc.exe, yoksa PATH
+def findFpc = {
+    def configured = providers.gradleProperty('fpc').orElse(providers.environmentVariable('FPC')).orNull
+    if (configured) {
+        return configured
+    }
+    if (OperatingSystem.current().windows) {
+        def installed = (new File('C:/FPC').listFiles() ?: []).sort().reverse().collectMany { version ->
+            (new File(version, 'bin').listFiles() ?: []).collect { new File(it, 'fpc.exe') }
+        }.find { it.file }
+        if (installed) {
+            return installed.path
+        }
+    }
+    return 'fpc'
+}
+
+// Hesap makinesi yazılımı projenin kendi assembler'ı ile ROM'a, oradan Pascal sabitine çevrilir.
+def assembleRom = tasks.register('assembleRom', Exec) {
+    description = 'programs/hesap.asm dosyasını hesap_rom.inc olarak derler'
+    def output = pascalWork.map { it.file('hesap_rom.inc') }
+    inputs.file(new File(repoDir, 'programs/hesap.asm'))
+    inputs.dir(new File(repoDir, 'src'))
+    outputs.file(output)
+    workingDir repoDir
+    commandLine 'cargo', 'run', '--quiet', '--', 'asm', 'programs/hesap.asm', '-o', output.get().asFile.path
+}
+
+def pascalTasks = pascalAbis.collect { abi, target ->
+    tasks.register("pascalLib_${abi.replace('-', '_')}") {
+        description = "Pascal çekirdeğini $abi için derler"
+        def work = pascalWork.map { it.dir(abi) }
+        def lib = pascalLibs.map { it.file("$abi/libhesapjni.so") }
+        def ops = objects.newInstance(ExecSupport).ops
+        def ndk = androidComponents.sdkComponents.ndkDirectory
+        inputs.files(pascalSources.collect { new File(repoDir, "pascal/$it") })
+        inputs.files(assembleRom)
+        outputs.file(lib)
+
+        doLast {
+            def os = OperatingSystem.current()
+            def host = os.windows ? 'windows-x86_64' : os.macOsX ? 'darwin-x86_64' : 'linux-x86_64'
+            def exe = os.windows ? '.exe' : ''
+            def toolchain = new File(ndk.get().asFile, "toolchains/llvm/prebuilt/$host")
+
+            // Araçlara yalnızca göreli yollar verilir; proje yolu boşluk veya ASCII dışı
+            // karakter içerse de sorun çıkmaz.
+            def dir = work.get().asFile
+            def out = new File(dir, 'out')
+            dir.deleteDir()
+            out.mkdirs()
+            def sources = pascalSources.collect { new File(repoDir, "pascal/$it") } +
+                    assembleRom.get().outputs.files.files
+            sources.each { Files.copy(it.toPath(), new File(dir, it.name).toPath()) }
+
+            // -s: FPC çevirici ve bağlayıcı çağırmaz; .s (veya .o) dosyalarını ve bağlama betiğini bırakır.
+            ops.exec {
+                workingDir dir
+                commandLine findFpc(), "-P${target.cpu}", '-Tandroid', '-O2', '-s', '-FEout', pascalSources[0]
+            }
+            out.listFiles().findAll { it.name.endsWith('.s') }.each { asm ->
+                ops.exec {
+                    workingDir dir
+                    commandLine "$toolchain/bin/clang$exe", "--target=${target.triple}$minApi", '-c',
+                            "out/${asm.name}", '-o', "out/${asm.name[0..-3]}.o"
+                }
+            }
+
+            // FPC'nin betiğindeki "SECTIONS ... INSERT AFTER" bölümü GNU ld'ye özgüdür; lld için çıkarılır.
+            def script = out.listFiles().find { it.name ==~ /link\d*\.res/ }
+            def skipping = false
+            new File(out, 'link.ld').text = script.readLines().findAll { line ->
+                if (line.startsWith('SECTIONS')) {
+                    skipping = true
+                }
+                def keep = !skipping
+                if (line.startsWith('INSERT')) {
+                    skipping = false
+                }
+                keep
+            }.join('\n')
+
+            ops.exec {
+                workingDir dir
+                commandLine "$toolchain/bin/ld.lld$exe", '-shared', '-soname', 'libhesapjni.so',
+                        '-z', 'max-page-size=16384', '-z', 'noexecstack', '-z', 'now', '-z', 'relro',
+                        '--build-id', '-s', '--gc-sections',
+                        '-L', "$toolchain/sysroot/usr/lib/${target.triple}/$minApi",
+                        '-T', 'out/link.ld', '-o', 'out/libhesapjni.so'
+            }
+            def result = lib.get().asFile
+            result.parentFile.mkdirs()
+            Files.copy(new File(out, 'libhesapjni.so').toPath(), result.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name ==~ /merge.*JniLibFolders/) {
+        dependsOn pascalTasks
+    }
+}
